@@ -294,6 +294,9 @@ Type=simple
 ExecStart=${MANAGER_INSTALL_DIR}/${BIN_NAME} ${exec_args}
 Restart=on-failure
 RestartSec=2
+# Each TCP connection uses two descriptors and each UDP session uses one.
+# The usual soft limit of 1024 is too low. 524288 is systemd's default hard limit.
+LimitNOFILE=524288
 
 [Install]
 WantedBy=multi-user.target

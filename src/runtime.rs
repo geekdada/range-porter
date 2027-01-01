@@ -22,8 +22,10 @@ pub struct RunningApp {
 
 pub async fn start(config: RuntimeConfig) -> Result<RunningApp> {
     let target: Arc<TargetAddr> = config.target;
+    let tcp_idle_timeout = config.tcp_idle_timeout;
     let udp_idle_timeout = config.udp_idle_timeout;
     let tcp_semaphore = Arc::new(Semaphore::new(config.max_tcp_connections));
+    let udp_semaphore = Arc::new(Semaphore::new(config.max_udp_sessions));
 
     let stats = Arc::new(StatsRegistry::new(
         &config.listen_ports,
@@ -91,7 +93,15 @@ pub async fn start(config: RuntimeConfig) -> Result<RunningApp> {
             let target = Arc::clone(&target);
             let semaphore = Arc::clone(&tcp_semaphore);
             tasks.spawn(async move {
-                listener::tcp::run(tcp_listener, target, port_stats, semaphore, shutdown).await
+                listener::tcp::run(
+                    tcp_listener,
+                    target,
+                    tcp_idle_timeout,
+                    port_stats,
+                    semaphore,
+                    shutdown,
+                )
+                .await
             });
         }
 
@@ -99,8 +109,17 @@ pub async fn start(config: RuntimeConfig) -> Result<RunningApp> {
             let port_stats = Arc::clone(&port_stats);
             let shutdown = shutdown.child_token();
             let target = Arc::clone(&target);
+            let semaphore = Arc::clone(&udp_semaphore);
             tasks.spawn(async move {
-                listener::udp::run(udp_socket, target, udp_idle_timeout, port_stats, shutdown).await
+                listener::udp::run(
+                    udp_socket,
+                    target,
+                    udp_idle_timeout,
+                    port_stats,
+                    semaphore,
+                    shutdown,
+                )
+                .await
             });
         }
     }
@@ -172,6 +191,7 @@ async fn summary_loop(
                     tcp_out_bytes = snapshot.totals.tcp_out_bytes,
                     udp_in_bytes = snapshot.totals.udp_in_bytes,
                     udp_out_bytes = snapshot.totals.udp_out_bytes,
+                    udp_dropped = snapshot.totals.udp_dropped,
                     "range-porter summary"
                 );
             }

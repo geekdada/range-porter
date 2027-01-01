@@ -12,11 +12,12 @@ src/
   runtime.rs       - Tokio runtime bootstrap, listener spawning, shutdown
   socket.rs        - Socket option helpers (SO_REUSEADDR, etc.)
   udp_session.rs   - UDP session tracking with idle eviction
+  limits.rs        - File descriptor limit setup at startup
   http.rs          - Axum stats HTTP endpoint handler
-  forward/         - TCP and UDP bidirectional copy loops
-    tcp.rs, udp.rs
-  listener/        - Per-port TCP listener and UDP socket setup
-    tcp.rs, udp.rs
+  forward/         - TCP bidirectional copy loop
+    tcp.rs
+  listener/        - Per-port TCP and UDP listeners, batched UDP I/O (GRO/GSO)
+    tcp.rs, udp.rs, udp_batch.rs
   stats/           - In-memory minute-bucket counters and port-level stats
     bucket.rs, mod.rs, port.rs
 tests/
@@ -24,6 +25,8 @@ tests/
   portset.rs       - Port expression parsing tests
   stats_rollup.rs  - Stats bucket rollup tests
   tcp_forward.rs   - TCP forwarding integration tests
+  tcp_memory.rs    - Memory release of finished TCP connections
+  fd_limits.rs     - Behaviour under low file descriptor limits
   udp_forward.rs   - UDP forwarding integration tests
 ```
 

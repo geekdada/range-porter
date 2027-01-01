@@ -11,11 +11,14 @@ pub struct RuntimeConfig {
     pub listen_host: IpAddr,
     pub listen_ports: Vec<u16>,
     pub target: Arc<TargetAddr>,
+    /// Zero disables the timeout.
+    pub tcp_idle_timeout: Duration,
     pub udp_idle_timeout: Duration,
     pub stats_bind: Option<SocketAddr>,
     pub stats_window: usize,
     pub summary_interval: Duration,
     pub max_tcp_connections: usize,
+    pub max_udp_sessions: usize,
 }
 
 impl RuntimeConfig {
@@ -24,11 +27,13 @@ impl RuntimeConfig {
         listen_host: IpAddr,
         listen_ports: Vec<u16>,
         target: Arc<TargetAddr>,
+        tcp_idle_timeout: Duration,
         udp_idle_timeout: Duration,
         stats_bind: Option<SocketAddr>,
         stats_window: usize,
         summary_interval: Duration,
         max_tcp_connections: usize,
+        max_udp_sessions: usize,
     ) -> Result<Self> {
         if listen_ports.is_empty() {
             bail!("at least one listen port is required");
@@ -46,15 +51,21 @@ impl RuntimeConfig {
             bail!("max tcp connections must be greater than 0");
         }
 
+        if max_udp_sessions == 0 {
+            bail!("max udp sessions must be greater than 0");
+        }
+
         Ok(Self {
             listen_host,
             listen_ports,
             target,
+            tcp_idle_timeout,
             udp_idle_timeout,
             stats_bind,
             stats_window,
             summary_interval,
             max_tcp_connections,
+            max_udp_sessions,
         })
     }
 
@@ -65,11 +76,13 @@ impl RuntimeConfig {
             cli.listen_host,
             listen_ports,
             target,
+            cli.tcp_idle_timeout,
             cli.udp_idle_timeout,
             cli.stats_bind,
             cli.stats_window,
             cli.summary_interval,
             cli.max_tcp_connections,
+            cli.max_udp_sessions,
         )
     }
 }

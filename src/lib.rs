@@ -2,6 +2,8 @@ pub mod cli;
 pub mod config;
 pub mod forward;
 pub mod http;
+#[cfg(unix)]
+pub mod limits;
 pub mod listener;
 pub mod portset;
 pub mod runtime;

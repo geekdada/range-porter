@@ -35,6 +35,14 @@ pub struct Cli {
 
     #[arg(
         long,
+        default_value = "0s",
+        value_parser = parse_duration,
+        help = "Close TCP connections that move no data in either direction for this long; 0s disables"
+    )]
+    pub tcp_idle_timeout: Duration,
+
+    #[arg(
+        long,
         default_value = "120s",
         value_parser = parse_duration,
         help = "Idle timeout for UDP session state"
@@ -69,6 +77,13 @@ pub struct Cli {
         help = "Maximum concurrent TCP connections across all listen ports; new accepts block once reached"
     )]
     pub max_tcp_connections: usize,
+
+    #[arg(
+        long,
+        default_value_t = 16384,
+        help = "Maximum concurrent UDP sessions across all listen ports; datagrams from new sources are dropped once reached"
+    )]
+    pub max_udp_sessions: usize,
 }
 
 pub fn parse_duration(input: &str) -> Result<Duration, String> {

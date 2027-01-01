@@ -1,12 +1,13 @@
+use crate::listener::udp_batch::enable_receive_offload;
 use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-// 4 MiB fits under macOS kern.ipc.maxsockbuf (8 MiB) and raises Linux
-// SO_RCVBUF/SO_SNDBUF up to net.core.rmem_max/wmem_max (silently capped
-// if the sysctl is lower — admins can raise it for heavy workloads).
+// 4 MiB fits under macOS kern.ipc.maxsockbuf (8 MiB). Linux silently caps it at
+// net.core.rmem_max/wmem_max, often about 200 KiB, unless the process has
+// CAP_NET_ADMIN. That is too small for the bursts of a fast QUIC sender.
 const UDP_SOCKET_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 
 // A peer that vanishes without FIN or RST is declared dead after about
@@ -40,8 +41,7 @@ pub fn bind_udp_socket(address: SocketAddr) -> io::Result<UdpSocket> {
     socket.bind(&address.into())?;
     socket.set_nonblocking(true)?;
 
-    let std_socket: std::net::UdpSocket = socket.into();
-    UdpSocket::from_std(std_socket)
+    into_tokio_udp_socket(socket)
 }
 
 pub fn new_connected_udp_socket(target: SocketAddr) -> io::Result<UdpSocket> {
@@ -56,8 +56,13 @@ pub fn new_connected_udp_socket(target: SocketAddr) -> io::Result<UdpSocket> {
     socket.connect(&target.into())?;
     socket.set_nonblocking(true)?;
 
-    let std_socket: std::net::UdpSocket = socket.into();
-    UdpSocket::from_std(std_socket)
+    into_tokio_udp_socket(socket)
+}
+
+fn into_tokio_udp_socket(socket: Socket) -> io::Result<UdpSocket> {
+    let socket = UdpSocket::from_std(socket.into())?;
+    enable_receive_offload(&socket);
+    Ok(socket)
 }
 
 fn configure_udp_socket(socket: &Socket) -> io::Result<()> {
@@ -65,7 +70,29 @@ fn configure_udp_socket(socket: &Socket) -> io::Result<()> {
     // forwarded datagrams into EMSGSIZE even on loopback.
     socket.set_send_buffer_size(UDP_SOCKET_BUFFER_BYTES)?;
     socket.set_recv_buffer_size(UDP_SOCKET_BUFFER_BYTES)?;
+    #[cfg(target_os = "linux")]
+    force_udp_buffer_sizes(socket);
     Ok(())
+}
+
+/// Exceeds the sysctl caps when the process has CAP_NET_ADMIN, which a systemd
+/// service running as root does. Without it the capped sizes stay in place.
+#[cfg(target_os = "linux")]
+fn force_udp_buffer_sizes(socket: &Socket) {
+    use std::os::fd::AsRawFd;
+
+    let size = UDP_SOCKET_BUFFER_BYTES as libc::c_int;
+    for option in [libc::SO_RCVBUFFORCE, libc::SO_SNDBUFFORCE] {
+        unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                option,
+                std::ptr::from_ref(&size).cast(),
+                std::mem::size_of_val(&size) as libc::socklen_t,
+            );
+        }
+    }
 }
 
 fn domain_for(address: &SocketAddr) -> Domain {
