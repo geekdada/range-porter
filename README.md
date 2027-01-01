@@ -64,6 +64,7 @@ Flags:
 - `--listen-host`: host/IP to bind on
 - `--listen-ports`: comma-separated ports and ranges
 - `--target`: shared TCP/UDP target address
+- `--tcp-idle-timeout`: close TCP connections that move no data in either direction for this long, default `0s` (disabled)
 - `--udp-idle-timeout`: inactivity timeout for UDP session entries, default `120s`
 - `--stats-bind`: bind address for the JSON stats endpoint; omit to disable (default)
 - `--stats-window`: number of minute buckets to keep in memory
@@ -102,7 +103,7 @@ cargo bench --bench core
 ## Caveats
 
 - UDP forwarding is session-based. Idle sessions are evicted after `--udp-idle-timeout`.
-- TCP keepalive runs on both sides of every forwarded connection: probes start after 60s of silence and repeat every 10s. After 6 unanswered probes the connection is closed, so a client that disappears without closing is released after about 2 minutes.
+- TCP keepalive runs on both sides of every forwarded connection: probes start after 60s of silence and repeat every 10s. After 6 unanswered probes the connection is closed, so a client that disappears without closing is released after about 2 minutes. Keepalive does not affect a peer that is alive but silent. Use `--tcp-idle-timeout` to close those, and keep it above the quiet periods of long-lived protocols such as SSH or WebSocket.
 - The UDP target sees the forwarder's upstream socket as the packet source, not the original client address.
 - Large port ranges create one TCP listener and one UDP socket per port.
 - This tool competes with other userspace forwarders on ergonomics and observability, not with kernel data-plane throughput.

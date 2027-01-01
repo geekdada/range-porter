@@ -18,6 +18,7 @@ const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 pub async fn run(
     listener: TcpListener,
     target: Arc<TargetAddr>,
+    idle_timeout: Duration,
     stats: Arc<PortStats>,
     semaphore: Arc<Semaphore>,
     shutdown: CancellationToken,
@@ -40,7 +41,7 @@ pub async fn run(
         let shutdown = shutdown.child_token();
         connections.spawn(async move {
             let _permit = permit;
-            forward::tcp::proxy(stream, peer, target, stats, shutdown).await;
+            forward::tcp::proxy(stream, peer, target, idle_timeout, stats, shutdown).await;
         });
     }
 

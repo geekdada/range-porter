@@ -212,6 +212,65 @@ async fn idle_listeners_do_not_consume_the_tcp_cap() {
 }
 
 #[tokio::test]
+async fn tcp_idle_timeout_closes_quiet_connections() {
+    let target_addr = spawn_echo_target().await;
+    let listen_port = available_dual_port();
+    let app = start_app_with(vec![listen_port], target_addr, |config| {
+        config.tcp_idle_timeout = Duration::from_secs(1);
+    })
+    .await;
+
+    let mut client = TcpStream::connect(localhost(listen_port))
+        .await
+        .expect("connect to forwarder");
+    client.write_all(b"ping").await.expect("write payload");
+    let mut received = Vec::new();
+    timeout(Duration::from_secs(5), client.read_to_end(&mut received))
+        .await
+        .expect("idle connection was never closed")
+        .expect("read until the forwarder closes");
+    assert_eq!(received, b"ping");
+
+    let totals = app.snapshot().totals;
+    assert_eq!(totals.tcp_in_bytes, 4);
+    assert_eq!(totals.tcp_out_bytes, 4);
+    app.shutdown().await.expect("shutdown range-porter");
+}
+
+#[tokio::test]
+async fn tcp_idle_timeout_spares_one_way_transfers() {
+    const CHUNKS: usize = 10;
+    let target_listener = TcpListener::bind(localhost(0))
+        .await
+        .expect("bind target tcp listener");
+    let target_addr = target_listener.local_addr().expect("read target addr");
+    tokio::spawn(async move {
+        let (mut stream, _) = target_listener.accept().await.expect("accept target TCP");
+        for _ in 0..CHUNKS {
+            sleep(Duration::from_millis(250)).await;
+            stream.write_all(b"x").await.expect("write chunk");
+        }
+    });
+
+    let listen_port = available_dual_port();
+    let app = start_app_with(vec![listen_port], target_addr, |config| {
+        config.tcp_idle_timeout = Duration::from_secs(1);
+    })
+    .await;
+
+    let mut client = TcpStream::connect(localhost(listen_port))
+        .await
+        .expect("connect to forwarder");
+    let mut received = vec![0_u8; CHUNKS];
+    timeout(Duration::from_secs(10), client.read_exact(&mut received))
+        .await
+        .expect("download timed out")
+        .expect("an active download must not be cut");
+
+    app.shutdown().await.expect("shutdown range-porter");
+}
+
+#[tokio::test]
 async fn slow_client_receives_every_byte() {
     let payload: Vec<u8> = (0..16 * 1024 * 1024_u32)
         .map(|index| (index / 251) as u8)

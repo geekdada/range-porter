@@ -1,16 +1,18 @@
 use crate::socket::configure_tcp_stream;
 use crate::stats::port::PortStats;
 use crate::target::TargetAddr;
+use crate::util::ActivityClock;
 use std::cell::RefCell;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::net::tcp::{ReadHalf, WriteHalf};
 use tokio::task::coop::consume_budget;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
+use tracing::{debug, warn};
 
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
 
@@ -26,6 +28,7 @@ pub async fn proxy(
     downstream: TcpStream,
     peer: SocketAddr,
     target: Arc<TargetAddr>,
+    idle_timeout: Duration,
     stats: Arc<PortStats>,
     shutdown: CancellationToken,
 ) {
@@ -34,9 +37,13 @@ pub async fn proxy(
         warn!(%peer, ?error, "failed to set tcp options on downstream socket");
     }
 
+    let activity = ActivityClock::new();
     tokio::select! {
         _ = shutdown.cancelled() => {}
-        result = forward(downstream, target_addr, &stats) => {
+        _ = wait_until_idle(&activity, idle_timeout), if !idle_timeout.is_zero() => {
+            debug!(%peer, target = %target_addr, "tcp connection idle; closing");
+        }
+        result = forward(downstream, target_addr, &stats, &activity) => {
             if let Err(error) = result {
                 warn!(%peer, target = %target_addr, ?error, "tcp forwarding task ended with an error");
             }
@@ -50,6 +57,7 @@ async fn forward(
     mut downstream: TcpStream,
     target_addr: SocketAddr,
     stats: &PortStats,
+    activity: &ActivityClock,
 ) -> io::Result<()> {
     let mut upstream = TcpStream::connect(target_addr).await?;
     if let Err(error) = configure_tcp_stream(&upstream) {
@@ -58,11 +66,16 @@ async fn forward(
 
     let (client_reader, client_writer) = downstream.split();
     let (target_reader, target_writer) = upstream.split();
+    // Both directions touch the same clock, so a one-way transfer stays active.
     tokio::try_join!(
-        copy(client_reader, target_writer, |bytes| stats
-            .add_tcp_bytes(bytes, 0)),
-        copy(target_reader, client_writer, |bytes| stats
-            .add_tcp_bytes(0, bytes)),
+        copy(client_reader, target_writer, |bytes| {
+            activity.touch();
+            stats.add_tcp_bytes(bytes, 0);
+        }),
+        copy(target_reader, client_writer, |bytes| {
+            activity.touch();
+            stats.add_tcp_bytes(0, bytes);
+        }),
     )?;
     Ok(())
 }
@@ -123,4 +136,14 @@ fn copy_ready(
         }
         Ok(Progress::Blocked(buffer[written..length].to_vec()))
     })
+}
+
+async fn wait_until_idle(activity: &ActivityClock, timeout: Duration) {
+    loop {
+        let remaining = timeout.saturating_sub(activity.idle_for());
+        if remaining.is_zero() {
+            return;
+        }
+        tokio::time::sleep(remaining).await;
+    }
 }

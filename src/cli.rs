@@ -35,6 +35,14 @@ pub struct Cli {
 
     #[arg(
         long,
+        default_value = "0s",
+        value_parser = parse_duration,
+        help = "Close TCP connections that move no data in either direction for this long; 0s disables"
+    )]
+    pub tcp_idle_timeout: Duration,
+
+    #[arg(
+        long,
         default_value = "120s",
         value_parser = parse_duration,
         help = "Idle timeout for UDP session state"

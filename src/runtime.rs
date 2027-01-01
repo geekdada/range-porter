@@ -22,6 +22,7 @@ pub struct RunningApp {
 
 pub async fn start(config: RuntimeConfig) -> Result<RunningApp> {
     let target: Arc<TargetAddr> = config.target;
+    let tcp_idle_timeout = config.tcp_idle_timeout;
     let udp_idle_timeout = config.udp_idle_timeout;
     let tcp_semaphore = Arc::new(Semaphore::new(config.max_tcp_connections));
     let udp_semaphore = Arc::new(Semaphore::new(config.max_udp_sessions));
@@ -92,7 +93,15 @@ pub async fn start(config: RuntimeConfig) -> Result<RunningApp> {
             let target = Arc::clone(&target);
             let semaphore = Arc::clone(&tcp_semaphore);
             tasks.spawn(async move {
-                listener::tcp::run(tcp_listener, target, port_stats, semaphore, shutdown).await
+                listener::tcp::run(
+                    tcp_listener,
+                    target,
+                    tcp_idle_timeout,
+                    port_stats,
+                    semaphore,
+                    shutdown,
+                )
+                .await
             });
         }
 
