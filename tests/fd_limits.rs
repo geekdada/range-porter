@@ -24,12 +24,16 @@ struct Forwarder {
 }
 
 impl Forwarder {
-    fn spawn(target: SocketAddr) -> Self {
+    /// `ulimit_flags` selects which limits are lowered: `-S` for the soft
+    /// limit alone, or nothing for both.
+    fn spawn(target: SocketAddr, ulimit_flags: &str) -> Self {
         let probe_guard = PORT_PROBE.lock().unwrap_or_else(|error| error.into_inner());
         let listen_port = available_dual_port();
         let mut child = Command::new("sh")
             .arg("-c")
-            .arg(format!("ulimit -n {FD_LIMIT} && exec \"$0\" \"$@\""))
+            .arg(format!(
+                "ulimit {ulimit_flags} -n {FD_LIMIT} && exec \"$0\" \"$@\""
+            ))
             .arg(env!("CARGO_BIN_EXE_range-porter"))
             .args(["--listen-host", "127.0.0.1", "--udp-idle-timeout", "3s"])
             .args(["--listen-ports", &listen_port.to_string()])
@@ -84,9 +88,25 @@ fn open_udp_sessions(listen_port: u16, count: usize) {
 }
 
 #[tokio::test]
+async fn raises_the_soft_fd_limit_at_startup() {
+    let target_addr = spawn_echo_target().await;
+    let forwarder = Forwarder::spawn(target_addr, "-S");
+    let listen_port = forwarder.listen_port;
+    wait_until_serving(listen_port, Duration::from_secs(5)).await;
+
+    open_udp_sessions(listen_port, FD_LIMIT);
+    sleep(Duration::from_millis(300)).await;
+
+    echo_once(listen_port)
+        .await
+        .expect("serve a client beyond the inherited soft limit");
+    assert_eq!(forwarder.accept_failures.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn accept_backs_off_and_recovers() {
     let target_addr = spawn_echo_target().await;
-    let forwarder = Forwarder::spawn(target_addr);
+    let forwarder = Forwarder::spawn(target_addr, "");
     let listen_port = forwarder.listen_port;
     wait_until_serving(listen_port, Duration::from_secs(5)).await;
 

@@ -106,4 +106,5 @@ cargo bench --bench core
 - TCP keepalive runs on both sides of every forwarded connection: probes start after 60s of silence and repeat every 10s. After 6 unanswered probes the connection is closed, so a client that disappears without closing is released after about 2 minutes. Keepalive does not affect a peer that is alive but silent. Use `--tcp-idle-timeout` to close those, and keep it above the quiet periods of long-lived protocols such as SSH or WebSocket.
 - The UDP target sees the forwarder's upstream socket as the packet source, not the original client address.
 - Large port ranges create one TCP listener and one UDP socket per port.
+- Each listen port uses two file descriptors, each TCP connection two, and each UDP session one. The soft limit is raised to the hard limit at startup (at most 10240 on macOS). The systemd unit written by `range-porter-manager` sets `LimitNOFILE=524288`.
 - This tool competes with other userspace forwarders on ergonomics and observability, not with kernel data-plane throughput.

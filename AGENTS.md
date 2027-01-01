@@ -12,6 +12,7 @@ src/
   runtime.rs       - Tokio runtime bootstrap, listener spawning, shutdown
   socket.rs        - Socket option helpers (SO_REUSEADDR, etc.)
   udp_session.rs   - UDP session tracking with idle eviction
+  limits.rs        - File descriptor limit setup at startup
   http.rs          - Axum stats HTTP endpoint handler
   forward/         - TCP and UDP bidirectional copy loops
     tcp.rs, udp.rs
