@@ -76,8 +76,8 @@ impl PortStats {
         self.udp_out_bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
-    pub fn record_udp_drop(&self) {
-        self.udp_dropped.fetch_add(1, Ordering::Relaxed);
+    pub fn record_udp_drops(&self, datagrams: u64) {
+        self.udp_dropped.fetch_add(datagrams, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> PortSnapshot {

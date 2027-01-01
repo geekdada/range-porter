@@ -72,6 +72,20 @@ Flags:
 - `--max-tcp-connections`: concurrent TCP connections across all ports, default `65536`; new connections wait once reached
 - `--max-udp-sessions`: concurrent UDP sessions across all ports, default `16384`; datagrams from new sources are dropped and counted in `udp_dropped` once reached
 
+## Forwarding hysteria and anytls
+
+hysteria (QUIC over UDP):
+
+- On Linux, runs of QUIC packets are received and sent as one unit (`UDP_GRO` and `UDP_SEGMENT`). Kernels or routes without support fall back to single packets.
+- UDP sockets ask for 4 MiB buffers. A process with `CAP_NET_ADMIN`, such as a systemd service running as root, gets them directly. Otherwise raise `net.core.rmem_max` and `net.core.wmem_max`.
+- Each port hop opens a new UDP session, and the old one stays until `--udp-idle-timeout`. With the default 30s hop interval and 120s timeout, one client holds about 5 sessions. hysteria gives up on a silent connection after 30s by default, so `--udp-idle-timeout 60s` is safe and halves that.
+
+anytls (TLS over TCP):
+
+- Clients keep a pool of idle connections (5 by default). Idle connections hold no copy buffer in the forwarder.
+- If you set `--tcp-idle-timeout`, use several minutes, so that pooled connections are not closed too early.
+- The forwarder terminates TCP, so its own congestion control governs the path to the client. On long or lossy paths, consider `sysctl net.ipv4.tcp_congestion_control=bbr`.
+
 ## Stats endpoint
 
 `range-porter` can expose a read-only HTTP endpoint on `GET /stats`. It is

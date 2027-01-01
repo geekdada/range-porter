@@ -272,3 +272,67 @@ async fn udp_session_cap_drops_new_sources_until_a_session_expires() {
     echo_task.abort();
     app.shutdown().await.expect("shutdown range-porter");
 }
+
+/// QUIC stacks hand runs of datagrams to the kernel in one piece. The forwarder
+/// may receive them merged and has to restore every boundary.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn preserves_datagram_boundaries_of_offloaded_bursts() {
+    use std::os::fd::AsRawFd;
+
+    const SEGMENT: usize = 1200;
+    const BURST: usize = SEGMENT * 20 + 300;
+
+    fn enable_send_offload(socket: &UdpSocket) {
+        let segment = SEGMENT as libc::c_int;
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_UDP,
+                libc::UDP_SEGMENT,
+                std::ptr::from_ref(&segment).cast(),
+                std::mem::size_of_val(&segment) as libc::socklen_t,
+            )
+        };
+        assert_eq!(result, 0, "enable UDP_SEGMENT");
+    }
+
+    async fn expect_burst(socket: &UdpSocket, burst: &[u8]) -> SocketAddr {
+        let mut buffer = vec![0_u8; 65_535];
+        let mut source = None;
+        for expected in burst.chunks(SEGMENT) {
+            let (length, peer) = timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+                .await
+                .expect("datagram missing")
+                .expect("receive datagram");
+            assert_eq!(&buffer[..length], expected);
+            source = Some(peer);
+        }
+        source.expect("burst is not empty")
+    }
+
+    let burst: Vec<u8> = (0..BURST).map(|index| (index / 7) as u8).collect();
+    let target = UdpSocket::bind(localhost(0)).await.expect("bind target");
+    let client = UdpSocket::bind(localhost(0)).await.expect("bind client");
+    enable_send_offload(&target);
+    enable_send_offload(&client);
+
+    let listen_port = available_dual_port();
+    let app = start_app(listen_port, target.local_addr().expect("read target addr")).await;
+
+    client
+        .send_to(&burst, localhost(listen_port))
+        .await
+        .expect("send client burst");
+    let forwarder = expect_burst(&target, &burst).await;
+    target
+        .send_to(&burst, forwarder)
+        .await
+        .expect("send target burst");
+    expect_burst(&client, &burst).await;
+
+    let totals = app.snapshot().totals;
+    assert_eq!(totals.udp_in_bytes, BURST as u64);
+    assert_eq!(totals.udp_out_bytes, BURST as u64);
+    app.shutdown().await.expect("shutdown range-porter");
+}
