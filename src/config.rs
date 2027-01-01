@@ -16,6 +16,7 @@ pub struct RuntimeConfig {
     pub stats_window: usize,
     pub summary_interval: Duration,
     pub max_tcp_connections: usize,
+    pub max_udp_sessions: usize,
 }
 
 impl RuntimeConfig {
@@ -29,6 +30,7 @@ impl RuntimeConfig {
         stats_window: usize,
         summary_interval: Duration,
         max_tcp_connections: usize,
+        max_udp_sessions: usize,
     ) -> Result<Self> {
         if listen_ports.is_empty() {
             bail!("at least one listen port is required");
@@ -46,6 +48,10 @@ impl RuntimeConfig {
             bail!("max tcp connections must be greater than 0");
         }
 
+        if max_udp_sessions == 0 {
+            bail!("max udp sessions must be greater than 0");
+        }
+
         Ok(Self {
             listen_host,
             listen_ports,
@@ -55,6 +61,7 @@ impl RuntimeConfig {
             stats_window,
             summary_interval,
             max_tcp_connections,
+            max_udp_sessions,
         })
     }
 
@@ -70,6 +77,7 @@ impl RuntimeConfig {
             cli.stats_window,
             cli.summary_interval,
             cli.max_tcp_connections,
+            cli.max_udp_sessions,
         )
     }
 }

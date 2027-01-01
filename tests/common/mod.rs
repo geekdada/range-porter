@@ -54,6 +54,7 @@ pub async fn start_app_with(
         60,
         Duration::from_secs(0),
         1024,
+        1024,
     )
     .expect("build runtime config");
     adjust(&mut config);

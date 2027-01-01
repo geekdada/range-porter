@@ -69,6 +69,13 @@ pub struct Cli {
         help = "Maximum concurrent TCP connections across all listen ports; new accepts block once reached"
     )]
     pub max_tcp_connections: usize,
+
+    #[arg(
+        long,
+        default_value_t = 16384,
+        help = "Maximum concurrent UDP sessions across all listen ports; datagrams from new sources are dropped once reached"
+    )]
+    pub max_udp_sessions: usize,
 }
 
 pub fn parse_duration(input: &str) -> Result<Duration, String> {

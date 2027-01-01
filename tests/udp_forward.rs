@@ -1,6 +1,6 @@
 mod common;
 
-use common::{available_dual_port, localhost, start_app};
+use common::{available_dual_port, localhost, start_app, start_app_with};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::net::SocketAddr;
 use tokio::net::UdpSocket;
@@ -209,5 +209,66 @@ async fn batches_replies_across_multiple_clients() {
     assert_eq!(snapshot.totals.udp_dropped, 0);
     assert_eq!(snapshot.totals.udp_active_flows as usize, CLIENTS);
 
+    app.shutdown().await.expect("shutdown range-porter");
+}
+
+async fn udp_echo_once(client: &UdpSocket, listen_port: u16, limit: Duration) -> bool {
+    client
+        .send_to(b"ping", localhost(listen_port))
+        .await
+        .expect("send client datagram");
+    let mut buffer = [0_u8; 16];
+    match timeout(limit, client.recv_from(&mut buffer)).await {
+        Ok(received) => {
+            let (bytes_read, _) = received.expect("recv echoed datagram");
+            assert_eq!(&buffer[..bytes_read], b"ping");
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[tokio::test]
+async fn udp_session_cap_drops_new_sources_until_a_session_expires() {
+    let target_socket = UdpSocket::bind(localhost(0))
+        .await
+        .expect("bind target udp socket");
+    let target_addr = target_socket.local_addr().expect("read target UDP addr");
+    let echo_task = tokio::spawn(async move {
+        let mut buffer = [0_u8; 64];
+        while let Ok((bytes_read, peer)) = target_socket.recv_from(&mut buffer).await {
+            let _ = target_socket.send_to(&buffer[..bytes_read], peer).await;
+        }
+    });
+
+    let listen_port = available_dual_port();
+    let app = start_app_with(vec![listen_port], target_addr, |config| {
+        config.max_udp_sessions = 1;
+    })
+    .await;
+    let first = UdpSocket::bind(localhost(0)).await.expect("bind first");
+    let second = UdpSocket::bind(localhost(0)).await.expect("bind second");
+
+    let reply_limit = Duration::from_secs(2);
+    assert!(udp_echo_once(&first, listen_port, reply_limit).await);
+    assert!(!udp_echo_once(&second, listen_port, Duration::from_millis(300)).await);
+    assert!(
+        udp_echo_once(&first, listen_port, reply_limit).await,
+        "the cap must not affect an existing session"
+    );
+
+    let totals = app.snapshot().totals;
+    assert_eq!(totals.udp_active_flows, 1);
+    assert_eq!(totals.udp_dropped, 1);
+
+    // The first client goes silent, so its session expires and frees the slot.
+    timeout(Duration::from_secs(10), async {
+        while !udp_echo_once(&second, listen_port, Duration::from_millis(300)).await {}
+    })
+    .await
+    .expect("second client was never admitted");
+    assert_eq!(app.snapshot().totals.udp_active_flows, 1);
+
+    echo_task.abort();
     app.shutdown().await.expect("shutdown range-porter");
 }

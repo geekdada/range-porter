@@ -3,28 +3,31 @@ use crate::listener::udp_batch::{self, BatchBuf, ReplyPacket, SESSION_BATCH_SIZE
 use crate::socket::new_connected_udp_socket;
 use crate::stats::port::PortStats;
 use crate::target::TargetAddr;
-use crate::util::unix_timestamp_now;
+use crate::util::ActivityClock;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
-use std::cmp;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
+
+const MIN_CLEANUP_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_CLEANUP_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub struct UdpSession {
     id: u64,
     source: SocketAddr,
     upstream: Arc<UdpSocket>,
-    last_active_epoch: AtomicU64,
+    activity: ActivityClock,
     closed: AtomicBool,
     shutdown: CancellationToken,
+    _permit: OwnedSemaphorePermit,
 }
 
 #[derive(Debug)]
@@ -32,6 +35,7 @@ pub struct UdpSessionTable {
     target: Arc<TargetAddr>,
     idle_timeout: Duration,
     stats: Arc<PortStats>,
+    semaphore: Arc<Semaphore>,
     shutdown: CancellationToken,
     reply_tx: mpsc::Sender<ReplyPacket>,
     next_session_id: AtomicU64,
@@ -39,14 +43,20 @@ pub struct UdpSessionTable {
 }
 
 impl UdpSession {
-    fn new(id: u64, source: SocketAddr, upstream: Arc<UdpSocket>) -> Self {
+    fn new(
+        id: u64,
+        source: SocketAddr,
+        upstream: Arc<UdpSocket>,
+        permit: OwnedSemaphorePermit,
+    ) -> Self {
         Self {
             id,
             source,
             upstream,
-            last_active_epoch: AtomicU64::new(unix_timestamp_now()),
+            activity: ActivityClock::new(),
             closed: AtomicBool::new(false),
             shutdown: CancellationToken::new(),
+            _permit: permit,
         }
     }
 
@@ -63,12 +73,11 @@ impl UdpSession {
     }
 
     pub fn touch(&self) {
-        self.last_active_epoch
-            .store(unix_timestamp_now(), Ordering::Relaxed);
+        self.activity.touch();
     }
 
-    pub fn last_active_epoch(&self) -> u64 {
-        self.last_active_epoch.load(Ordering::Relaxed)
+    pub fn idle_for(&self) -> Duration {
+        self.activity.idle_for()
     }
 
     pub fn cancel(&self) {
@@ -89,6 +98,7 @@ impl UdpSessionTable {
         target: Arc<TargetAddr>,
         idle_timeout: Duration,
         stats: Arc<PortStats>,
+        semaphore: Arc<Semaphore>,
         shutdown: CancellationToken,
         reply_tx: mpsc::Sender<ReplyPacket>,
     ) -> Arc<Self> {
@@ -96,6 +106,7 @@ impl UdpSessionTable {
             target,
             idle_timeout,
             stats,
+            semaphore,
             shutdown,
             reply_tx,
             next_session_id: AtomicU64::new(1),
@@ -103,34 +114,43 @@ impl UdpSessionTable {
         })
     }
 
-    pub fn get_or_create(self: &Arc<Self>, source: SocketAddr) -> io::Result<Arc<UdpSession>> {
+    /// Returns `None` when a new session would exceed the global cap.
+    pub fn get_or_create(
+        self: &Arc<Self>,
+        source: SocketAddr,
+    ) -> io::Result<Option<Arc<UdpSession>>> {
         if let Some(session) = self
             .sessions
             .get(&source)
             .map(|entry| entry.value().clone())
         {
             session.touch();
-            return Ok(session);
+            return Ok(Some(session));
         }
+
+        let Ok(permit) = Arc::clone(&self.semaphore).try_acquire_owned() else {
+            return Ok(None);
+        };
 
         let upstream = Arc::new(new_connected_udp_socket(self.target.current())?);
         let session = Arc::new(UdpSession::new(
             self.next_session_id.fetch_add(1, Ordering::Relaxed),
             source,
             upstream,
+            permit,
         ));
 
         match self.sessions.entry(source) {
             Entry::Occupied(entry) => {
                 let existing = entry.get().clone();
                 existing.touch();
-                Ok(existing)
+                Ok(Some(existing))
             }
             Entry::Vacant(entry) => {
                 entry.insert(session.clone());
                 self.stats.record_udp_flow_open();
                 self.spawn_reply_task(session.clone());
-                Ok(session)
+                Ok(Some(session))
             }
         }
     }
@@ -160,21 +180,20 @@ impl UdpSessionTable {
     }
 
     pub async fn cleanup_loop(self: Arc<Self>) {
-        let timeout_seconds = cmp::max(1, self.idle_timeout.as_secs());
-        let interval_seconds = cmp::min(timeout_seconds, 5);
-        let mut interval = tokio::time::interval(Duration::from_secs(interval_seconds));
+        let mut interval = tokio::time::interval(
+            self.idle_timeout
+                .clamp(MIN_CLEANUP_INTERVAL, MAX_CLEANUP_INTERVAL),
+        );
 
         loop {
             tokio::select! {
                 _ = self.shutdown.cancelled() => break,
                 _ = interval.tick() => {
-                    let now = unix_timestamp_now();
                     let stale_sessions: Vec<_> = self.sessions
                         .iter()
                         .filter_map(|entry| {
                             let session = entry.value();
-                            let idle = now.saturating_sub(session.last_active_epoch());
-                            (idle >= timeout_seconds).then_some((*entry.key(), session.id()))
+                            (session.idle_for() >= self.idle_timeout).then_some((*entry.key(), session.id()))
                         })
                         .collect();
 

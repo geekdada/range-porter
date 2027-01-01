@@ -64,10 +64,12 @@ Flags:
 - `--listen-host`: host/IP to bind on
 - `--listen-ports`: comma-separated ports and ranges
 - `--target`: shared TCP/UDP target address
-- `--udp-idle-timeout`: inactivity timeout for UDP session entries, default `60s`
+- `--udp-idle-timeout`: inactivity timeout for UDP session entries, default `120s`
 - `--stats-bind`: bind address for the JSON stats endpoint; omit to disable (default)
 - `--stats-window`: number of minute buckets to keep in memory
 - `--summary-interval`: periodic log summary interval; use `0s` to disable
+- `--max-tcp-connections`: concurrent TCP connections across all ports, default `65536`; new connections wait once reached
+- `--max-udp-sessions`: concurrent UDP sessions across all ports, default `16384`; datagrams from new sources are dropped and counted in `udp_dropped` once reached
 
 ## Stats endpoint
 

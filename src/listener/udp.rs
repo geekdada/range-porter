@@ -7,14 +7,16 @@ use anyhow::Result;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub async fn run(
     socket: UdpSocket,
     target: Arc<TargetAddr>,
     idle_timeout: Duration,
     stats: Arc<PortStats>,
+    semaphore: Arc<Semaphore>,
     shutdown: CancellationToken,
 ) -> Result<()> {
     let socket = Arc::new(socket);
@@ -27,6 +29,7 @@ pub async fn run(
         Arc::clone(&target),
         idle_timeout,
         Arc::clone(&stats),
+        semaphore,
         shutdown.clone(),
         reply_tx,
     );
@@ -47,13 +50,17 @@ pub async fn run(
                             }
 
                             match sessions.get_or_create(source) {
-                                Ok(session) => {
+                                Ok(Some(session)) => {
                                     if let Err(error) = sessions
                                         .forward_client_packet(&session, payload)
                                         .await
                                     {
                                         warn!(%source, target = %target.display(), ?error, "failed to forward UDP datagram to target");
                                     }
+                                }
+                                Ok(None) => {
+                                    stats.record_udp_drop();
+                                    debug!(%source, "udp session cap reached; datagram dropped");
                                 }
                                 Err(error) => {
                                     warn!(%source, target = %target.display(), ?error, "failed to create UDP session");
