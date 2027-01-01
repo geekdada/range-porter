@@ -210,3 +210,36 @@ async fn idle_listeners_do_not_consume_the_tcp_cap() {
 
     app.shutdown().await.expect("shutdown range-porter");
 }
+
+#[tokio::test]
+async fn slow_client_receives_every_byte() {
+    let payload: Vec<u8> = (0..16 * 1024 * 1024_u32)
+        .map(|index| (index / 251) as u8)
+        .collect();
+    let target_listener = TcpListener::bind(localhost(0))
+        .await
+        .expect("bind target tcp listener");
+    let target_addr = target_listener.local_addr().expect("read target addr");
+    let sent = payload.clone();
+    tokio::spawn(async move {
+        let (mut stream, _) = target_listener.accept().await.expect("accept target TCP");
+        stream.write_all(&sent).await.expect("write payload");
+    });
+
+    let listen_port = available_dual_port();
+    let app = start_app(listen_port, target_addr).await;
+    let mut client = TcpStream::connect(localhost(listen_port))
+        .await
+        .expect("connect to forwarder");
+
+    // Lets every socket buffer fill up, so the forwarder cannot write on.
+    sleep(Duration::from_millis(500)).await;
+    let mut received = Vec::new();
+    timeout(Duration::from_secs(10), client.read_to_end(&mut received))
+        .await
+        .expect("download timed out")
+        .expect("read payload");
+
+    assert!(received == payload, "payload was corrupted or truncated");
+    app.shutdown().await.expect("shutdown range-porter");
+}
