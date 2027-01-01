@@ -1,6 +1,8 @@
 mod common;
 
-use common::{available_dual_port, localhost, start_app, start_app_with_tcp_cap};
+use common::{
+    available_dual_port, echo_once, localhost, spawn_echo_target, start_app, start_app_with,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Duration, sleep, timeout};
@@ -114,7 +116,10 @@ async fn tcp_connection_cap_blocks_excess_accepts() {
     });
 
     let listen_port = available_dual_port();
-    let app = start_app_with_tcp_cap(listen_port, target_addr, 2).await;
+    let app = start_app_with(vec![listen_port], target_addr, |config| {
+        config.max_tcp_connections = 2;
+    })
+    .await;
 
     // Wait for forwarder to fully bind before connecting.
     sleep(Duration::from_millis(50)).await;
@@ -135,9 +140,9 @@ async fn tcp_connection_cap_blocks_excess_accepts() {
     }
     assert_eq!(app.snapshot().totals.tcp_active, 2);
 
-    // Third connection: kernel SYN/ACK still completes but the forwarder
-    // will not call accept() until a permit frees up. Verify tcp_active
-    // stays at 2 for a meaningful window.
+    // Third connection: the forwarder may accept it but must not forward it
+    // until a permit frees up. Verify tcp_active stays at 2 for a meaningful
+    // window.
     let _c3_task = tokio::spawn(async move {
         let _ = TcpStream::connect(localhost(listen_port)).await;
     });
@@ -145,10 +150,10 @@ async fn tcp_connection_cap_blocks_excess_accepts() {
     assert_eq!(
         app.snapshot().totals.tcp_active,
         2,
-        "third connection should not have been accepted while cap is full"
+        "third connection should not have been forwarded while cap is full"
     );
 
-    // Free a slot by closing c1; the third connection should be accepted.
+    // Free a slot by closing c1; the third connection should be forwarded.
     c1.shutdown().await.expect("shutdown c1");
     drop(c1);
     for _ in 0..100 {
@@ -164,7 +169,7 @@ async fn tcp_connection_cap_blocks_excess_accepts() {
     }
     assert!(
         app.snapshot().totals.tcp_accepted >= 3,
-        "third connection should have been accepted after cap freed; got {}",
+        "third connection should have been forwarded after cap freed; got {}",
         app.snapshot().totals.tcp_accepted
     );
 
@@ -178,4 +183,30 @@ async fn tcp_connection_cap_blocks_excess_accepts() {
 
     target_task.abort();
     let _ = target_task.await;
+}
+
+#[tokio::test]
+async fn idle_listeners_do_not_consume_the_tcp_cap() {
+    let target_addr = spawn_echo_target().await;
+    let first_port = available_dual_port();
+    let second_port = loop {
+        let port = available_dual_port();
+        if port != first_port {
+            break port;
+        }
+    };
+    let app = start_app_with(vec![first_port, second_port], target_addr, |config| {
+        config.max_tcp_connections = 1;
+    })
+    .await;
+
+    // Repeating a port matters. A permit parked on the other idle listener
+    // would otherwise be handed back in time by strict alternation.
+    for port in [first_port, first_port, second_port, second_port] {
+        echo_once(port)
+            .await
+            .unwrap_or_else(|error| panic!("port {port} did not serve a client: {error}"));
+    }
+
+    app.shutdown().await.expect("shutdown range-porter");
 }

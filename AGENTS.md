@@ -24,6 +24,8 @@ tests/
   portset.rs       - Port expression parsing tests
   stats_rollup.rs  - Stats bucket rollup tests
   tcp_forward.rs   - TCP forwarding integration tests
+  tcp_memory.rs    - Memory release of finished TCP connections
+  fd_limits.rs     - Behaviour under low file descriptor limits
   udp_forward.rs   - UDP forwarding integration tests
 ```
 
